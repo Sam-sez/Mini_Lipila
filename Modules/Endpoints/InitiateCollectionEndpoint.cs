@@ -12,7 +12,11 @@ using MiniLipila.Services;
 
 namespace MiniLipila.Modules.Endpoints;
 
-public class InitiateCollectionEndpoint(AppDbContext db, IConfiguration config, IOptions<LipilaSettings> lipila)
+public class InitiateCollectionEndpoint(
+    AppDbContext db,
+    IConfiguration config,
+    IOptions<LipilaSettings> lipila,
+    ILogger<InitiateCollectionEndpoint> logger)
     : Endpoint<CollectionReq, CollectionResponse>
 {
     public override void Configure()
@@ -79,6 +83,12 @@ public class InitiateCollectionEndpoint(AppDbContext db, IConfiguration config, 
         await db.Payments.AddAsync(payment, ct);
         await db.SaveChangesAsync(ct);
 
+        // every log line from here on carries the PaymentId
+        using var scope = logger.BeginScope(new Dictionary<string, object> { ["PaymentId"] = payment.Id });
+        logger.LogInformation(
+            "Collection created: {Amount} ZMW for merchant {MerchantId}",
+            payment.Amount, payment.MerchantId);
+
         // 5. send it to Lipila so the customer's phone is asked to approve
         LipilaPaymentResponse result;
         try
@@ -95,6 +105,8 @@ public class InitiateCollectionEndpoint(AppDbContext db, IConfiguration config, 
                     Email = customer?.Email ?? string.Empty,
                 })
                 .ReceiveJson<LipilaPaymentResponse>();
+
+            logger.LogInformation("Collection sent to Lipila, response status {LipilaStatus}", result.Status);
         }
         catch (FlurlHttpException ex)
         {
@@ -103,6 +115,9 @@ public class InitiateCollectionEndpoint(AppDbContext db, IConfiguration config, 
             payment.Status = PaymentStatus.Failed;
             payment.UpdatedAt = DateTimeOffset.UtcNow;
             await db.SaveChangesAsync(ct);
+
+            // logged after the status is saved, so the message is true
+            logger.LogError(ex, "Lipila rejected collection, marked Failed: {Reason}", reason);
 
             AddError($"Lipila rejected the request: {reason}");
             await Send.ErrorsAsync(502, ct);

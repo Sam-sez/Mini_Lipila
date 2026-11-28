@@ -16,7 +16,8 @@ public class InitiateDisbursementEndpoint(
     AppDbContext db,
     IConfiguration config,
     IOptions<LipilaSettings> lipila,
-    CustomerResolver resolver)
+    CustomerResolver resolver,
+    ILogger<InitiateDisbursementEndpoint> logger)
     : Endpoint<DisbursementReq, DisbursementResponse>
 {
     public override void Configure()
@@ -106,6 +107,12 @@ public class InitiateDisbursementEndpoint(
             await tx.CommitAsync(ct);
         }
 
+        // every log line from here on carries the PaymentId
+        using var scope = logger.BeginScope(new Dictionary<string, object> { ["PaymentId"] = payment.Id });
+        logger.LogInformation(
+            "Disbursement created: {Amount} ZMW for merchant {MerchantId}",
+            payment.Amount, payment.MerchantId);
+
         // 5. send it to Lipila
         LipilaPaymentResponse result;
         try
@@ -124,6 +131,8 @@ public class InitiateDisbursementEndpoint(
                     referenceData = "string"
                 })
                 .ReceiveJson<LipilaPaymentResponse>();
+
+            logger.LogInformation("Disbursement sent to Lipila, response status {LipilaStatus}", result.Status);
         }
         catch (FlurlHttpException ex) when (ex.StatusCode is >= 400)
         {
@@ -148,13 +157,18 @@ public class InitiateDisbursementEndpoint(
 
             await tx.CommitAsync(ct);
 
+            // logged after the refund is committed, so the message is true
+            logger.LogError(ex, "Lipila rejected disbursement, wallet refunded: {Reason}", reason);
+
             AddError($"Lipila rejected the request (status {ex.StatusCode}): {reason}");
             await Send.ErrorsAsync(502, ct);
             return;
         }
-        catch (FlurlHttpException)
+        catch (FlurlHttpException ex)
         {
             // no clear answer: we do not know what happened, so leave it Pending
+            logger.LogWarning(ex, "Lipila gave no clear answer, payout left Pending");
+
             AddError("Lipila did not give a clear answer. The payout is left Pending and the money stays held until it is checked.");
             await Send.ErrorsAsync(502, ct);
             return;

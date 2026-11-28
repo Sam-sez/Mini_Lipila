@@ -38,8 +38,8 @@ public class LipilaKycService(
         }
         catch (FlurlHttpException ex)
         {
-            // timeout, network problem, 401, 5xx, unreadable reply: we do not know the answer
-            logger.LogWarning(ex, "KYC lookup failed (status {Status})", ex.StatusCode);
+            // do not pass ex: its message contains the URL, which contains the phone number
+            logger.LogWarning("KYC lookup failed (status {Status}, {ErrorType})", ex.StatusCode, ex.GetType().Name);
             return new KycResult(KycStatus.Unavailable);
         }
     }
