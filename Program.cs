@@ -1,7 +1,6 @@
 using System.Text.Json.Serialization;
 using FastEndpoints;
 using FastEndpoints.Swagger;
-using Hangfire;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
 using MiniLipila.Data;
@@ -36,6 +35,7 @@ builder.Services
     });
 
 builder.AddSerilogLogging();                       // console + Seq logs
+builder.AddOrleansSilo();                          // Orleans silo (grains, reminders)
 
 // Database: the driver and Entity Framework both need to know about our enums
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
@@ -49,7 +49,7 @@ builder.Services.AddDbContext<AppDbContext>(options =>
 // The "Lipila" section of appsettings becomes LipilaSettings
 builder.Services.Configure<LipilaSettings>(builder.Configuration.GetSection("Lipila"));
 
-builder.Services.AddHangfireWithRedis(builder.Configuration);   // background jobs, stored in Redis
+
 builder.Services.AddAppIdentity();                              // users, passwords, roles
 builder.Services.AddJwtAuth(builder.Configuration);             // must come AFTER AddAppIdentity
 
@@ -58,6 +58,8 @@ builder.Services.AddScoped<LipilaKycService>();
 builder.Services.AddScoped<CustomerResolver>();
 builder.Services.AddScoped<JwtTokenService>();
 builder.Services.AddScoped<PaymentStatusJob>();
+
+builder.Services.AddHostedService<ReminderStarter>();   // registers the reminder at startup
 
 var app = builder.Build();
 
@@ -70,18 +72,9 @@ using (var scope = app.Services.CreateScope())
     await RoleSeeder.SeedAsync(scope.ServiceProvider); // then the three roles and the first admin
 }
 
-// Check pending payments every minute. The id identifies the job,
-// so registering again updates it and never creates a duplicate.
-app.Services.GetRequiredService<IRecurringJobManager>()
-    .AddOrUpdate<PaymentStatusJob>(
-        "check-pending-payments",
-        job => job.CheckPendingPaymentsAsync(),
-        Cron.Minutely);
-
 // ---------- Middleware: what happens to each request, in this order ----------
 
 app.UseSwaggerGen();
-app.UseHangfireTokenBridge();                          // must run BEFORE UseAuthentication
 
 app.UseExceptionHandler(errorApp => errorApp.Run(async ctx =>
 {
@@ -95,11 +88,6 @@ app.UseRequestLogging();
 // Who is calling, then what are they allowed to do. This order matters.
 app.UseAuthentication();
 app.UseAuthorization();
-
-app.UseHangfireDashboard("/hangfire", new DashboardOptions
-{
-    Authorization = [new HangfireAdminFilter()]        // admins only
-});
 
 // Enums go in and out of the API as text names
 app.UseFastEndpoints(c =>

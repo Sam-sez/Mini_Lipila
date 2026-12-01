@@ -18,16 +18,16 @@ public static class SerilogExtensions
         return builder;
     }
     
-    // Logs one line per web request. The Hangfire dashboard polls constantly,
-    // so its requests are hidden unless they fail.
+
+    // Logs one line per web request.
     public static WebApplication UseRequestLogging(this WebApplication app)
     {
         app.UseSerilogRequestLogging(options =>
         {
             options.GetLevel = (ctx, elapsed, ex) =>
-                ex is not null || ctx.Response.StatusCode >= 500 ? LogEventLevel.Error
-                : ctx.Request.Path.StartsWithSegments("/hangfire") ? LogEventLevel.Verbose
-                : LogEventLevel.Information;
+                ex is not null || ctx.Response.StatusCode >= 500
+                    ? LogEventLevel.Error
+                    : LogEventLevel.Information;
         });
 
         return app;

@@ -5,7 +5,7 @@ using Microsoft.Extensions.Options;
 using MiniLipila.Data;
 using MiniLipila.Models;
 using MiniLipila.Models.Lipila;
-using Hangfire;
+
 
 namespace MiniLipila.Services;
 
@@ -15,9 +15,8 @@ public class PaymentStatusJob(
     IOptions<LipilaSettings> lipila,
     ILogger<PaymentStatusJob> logger)
 {
-    
-    // Hangfire calls this. It finds old-enough pending payments and settles each one.
-    [AutomaticRetry(Attempts = 3, DelaysInSeconds = [30, 120, 300], OnAttemptsExceeded = AttemptsExceededAction.Fail)]
+    // PaymentSettlementGrain calls this on every reminder tick. It finds old-enough
+    // pending payments and settles each one. The next tick is the retry.
     public async Task CheckPendingPaymentsAsync()
     {
         // skip payments created in the last 30 seconds, Lipila may still be processing them
@@ -40,6 +39,8 @@ public class PaymentStatusJob(
         var payment = await db.Payments.AsNoTracking().FirstOrDefaultAsync(p => p.Id == id);
         if (payment is null || payment.Status != PaymentStatus.Pending)
             return;
+        if (payment.CreatedAt < DateTimeOffset.UtcNow.AddHours(-24))
+            logger.LogError("Payment {PaymentId} has been Pending for more than 24 hours", payment.Id);
         using var scope = logger.BeginScope(new Dictionary<string, object> { ["PaymentId"] = payment.Id });
 
         var apiKey = config["Lipila:ApiKey"]
@@ -56,6 +57,13 @@ public class PaymentStatusJob(
                 .SetQueryParam("referenceId", payment.Id.ToString())
                 .WithHeader("x-api-key", apiKey)
                 .GetJsonAsync<LipilaPaymentResponse>();
+        }
+        catch (FlurlHttpException ex) when (ex.StatusCode == 404)
+        {
+            logger.LogInformation(
+                "Lipila has no record of payment {PaymentId} yet (404), leaving Pending",
+                payment.Id);
+            return;
         }
         catch (FlurlHttpException ex)
         {
