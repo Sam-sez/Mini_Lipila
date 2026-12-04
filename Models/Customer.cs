@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using PostgresEnumExtension;
 
 namespace MiniLipila.Models;
@@ -15,6 +16,7 @@ public class Customer : BaseEntity
 }
 
 [PostgresEnum]
+[JsonConverter(typeof(JsonStringEnumConverter))]
 public enum CustomerType
 {
     Individual,

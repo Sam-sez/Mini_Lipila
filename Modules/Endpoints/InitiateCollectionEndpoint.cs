@@ -16,6 +16,7 @@ public class InitiateCollectionEndpoint(
     AppDbContext db,
     IConfiguration config,
     IOptions<LipilaSettings> lipila,
+    CustomerResolver resolver,
     ILogger<InitiateCollectionEndpoint> logger)
     : Endpoint<CollectionReq, CollectionResponse>
 {
@@ -39,10 +40,14 @@ public class InitiateCollectionEndpoint(
             return;
         }
 
+        // 1. the request was already checked by CollectionReqValidator
+        var phone = Phone.ToLipilaFormat(req.AccountNumber)!;
+        var narration = req.Narration.Trim();
+
         var apiKey = config["Lipila:ApiKey"]
                      ?? throw new InvalidOperationException("Lipila:ApiKey is not set");
 
-        // 1. the wallet must exist AND belong to this merchant (this also proves the merchant exists)
+        // 2. the wallet must exist AND belong to this merchant (this also proves the merchant exists)
         var walletExists = await db.Wallets
             .AnyAsync(w => w.Id == req.WalletId && w.MerchantId == req.MerchantId, ct);
         if (!walletExists)
@@ -51,31 +56,35 @@ public class InitiateCollectionEndpoint(
             return;
         }
 
-        // 2. look the customer up ONCE, and only if one was chosen
-        Customer? customer = null;
-        if (req.CustomerId is not null)
+        // 3. find or create the customer and link this merchant to them.
+        //    This runs BEFORE the payment is saved, so a bad number leaves no trace.
+        var resolved = await resolver.ResolveAsync(req.MerchantId, phone, ct);
+        if (resolved.Customer is null)
         {
-            customer = await db.Customers
-                .FirstOrDefaultAsync(c => c.Id == req.CustomerId && c.Merchants.Any(m => m.Id == req.MerchantId), ct);
-            if (customer is null)
+            if (resolved.Status == KycStatus.NotFound)
             {
-                await Send.NotFoundAsync(ct);
-                return;
+                AddError("This number is not registered on mobile money.");
+                await Send.ErrorsAsync(400, ct);
             }
+            else
+            {
+                AddError("We could not verify this number right now. Please try again.");
+                await Send.ErrorsAsync(502, ct);
+            }
+            return;
         }
 
-        // 3. the number to charge: the customer's saved number, otherwise the one typed in
-        var accountNumber = customer?.PhoneNumber ?? Phone.ToLipilaFormat(req.AccountNumber)!;
+        var customer = resolved.Customer;
 
         // 4. save the payment as Pending
         var payment = new Payment
         {
             MerchantId = req.MerchantId,
             WalletId = req.WalletId,
-            CustomerId = customer?.Id,
+            CustomerId = customer.Id,
             Amount = req.Amount,
-            AccountNumber = accountNumber,
-            Narration = req.Narration.Trim(),
+            AccountNumber = phone,
+            Narration = narration,
             Status = PaymentStatus.Pending,
             Type = PaymentType.Collection
         };
@@ -102,7 +111,7 @@ public class InitiateCollectionEndpoint(
                     Narration = payment.Narration,
                     AccountNumber = payment.AccountNumber,
                     Currency = "ZMW",
-                    Email = customer?.Email ?? string.Empty,
+                    Email = customer.Email,
                 })
                 .ReceiveJson<LipilaPaymentResponse>();
 
@@ -124,7 +133,7 @@ public class InitiateCollectionEndpoint(
             return;
         }
 
-        // 6. reply. The status stays Pending until GET /collection/{id}/status settles it.
+        // 6. reply. The status stays Pending until the settlement grain (or /status) settles it.
         await Send.ResponseAsync(new CollectionResponse
         {
             PaymentId = payment.Id,
