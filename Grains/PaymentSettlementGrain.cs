@@ -1,5 +1,6 @@
 using MiniLipila.Services;
-using Orleans.Runtime;
+
+
 
 namespace MiniLipila.Grains;
 
@@ -11,7 +12,6 @@ public class PaymentSettlementGrain(
 {
     private const string ReminderName = "settlement";
 
-    // Same pattern as the heartbeat: registering again updates the same reminder.
     public async Task StartAsync()
     {
         var minutes = config.GetValue<int>("Orleans:SettlementMinutes");
@@ -27,8 +27,9 @@ public class PaymentSettlementGrain(
 
         try
         {
-            // A grain lives for a long time, but PaymentStatusJob needs a fresh scoped
-            // AppDbContext each run. So we make our own scope per tick.
+            // A grain lives for a long time, but Payme
+            // ntStatusJob needs a fresh scoped
+            
             await using var scope = scopeFactory.CreateAsyncScope();
             var job = scope.ServiceProvider.GetRequiredService<PaymentStatusJob>();
             await job.CheckPendingPaymentsAsync();

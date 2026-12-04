@@ -59,7 +59,7 @@ builder.Services.AddScoped<CustomerResolver>();
 builder.Services.AddScoped<JwtTokenService>();
 builder.Services.AddScoped<PaymentStatusJob>();
 
-builder.Services.AddHostedService<ReminderStarter>();   // registers the reminder at startup
+builder.Services.AddHostedService<ReminderStarter>();   // registers the settlement reminder at startup
 
 var app = builder.Build();
 
