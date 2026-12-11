@@ -22,6 +22,7 @@ namespace MiniLipila.Migrations
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.HasPostgresEnum(modelBuilder, "customer_type", new[] { "company", "individual" });
+            NpgsqlModelBuilderExtensions.HasPostgresEnum(modelBuilder, "merchant_status", new[] { "active", "pending_approval", "rejected", "suspended" });
             NpgsqlModelBuilderExtensions.HasPostgresEnum(modelBuilder, "merchant_type", new[] { "partnership", "sole_proprietor" });
             NpgsqlModelBuilderExtensions.HasPostgresEnum(modelBuilder, "payment_status", new[] { "failed", "pending", "successful" });
             NpgsqlModelBuilderExtensions.HasPostgresEnum(modelBuilder, "payment_type", new[] { "collection", "disbursement" });
@@ -186,12 +187,21 @@ namespace MiniLipila.Migrations
                         .IsConcurrencyToken()
                         .HasColumnType("text");
 
+                    b.Property<DateTimeOffset?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DeletedBy")
+                        .HasColumnType("text");
+
                     b.Property<string>("Email")
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
 
                     b.Property<bool>("EmailConfirmed")
                         .HasColumnType("boolean");
+
+                    b.Property<string>("FullName")
+                        .HasColumnType("text");
 
                     b.Property<bool>("LockoutEnabled")
                         .HasColumnType("boolean");
@@ -299,6 +309,9 @@ namespace MiniLipila.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<MerchantStatus>("Status")
+                        .HasColumnType("merchant_status");
+
                     b.Property<MerchantType>("Type")
                         .HasColumnType("merchant_type");
 
@@ -329,6 +342,9 @@ namespace MiniLipila.Migrations
                     b.Property<Guid?>("CustomerId")
                         .HasColumnType("uuid");
 
+                    b.Property<bool>("IsDebited")
+                        .HasColumnType("boolean");
+
                     b.Property<Guid>("MerchantId")
                         .HasColumnType("uuid");
 
@@ -338,6 +354,10 @@ namespace MiniLipila.Migrations
 
                     b.Property<PaymentStatus>("Status")
                         .HasColumnType("payment_status");
+
+                    b.Property<string>("TransitionNote")
+                        .IsRequired()
+                        .HasColumnType("text");
 
                     b.Property<PaymentType>("Type")
                         .HasColumnType("payment_type");

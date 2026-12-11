@@ -1,22 +1,17 @@
-using Flurl;
-using Flurl.Http;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Options;
 using MiniLipila.Data;
 using MiniLipila.Models;
-using MiniLipila.Models.Lipila;
-
+using MiniLipila.Services;
 
 namespace MiniLipila.Services;
 
+// PaymentSettlementGrain calls this on every reminder tick. It finds old-enough
+// pending payments and settles each one. The next tick is the retry.
 public class PaymentStatusJob(
     AppDbContext db,
-    IConfiguration config,
-    IOptions<LipilaSettings> lipila,
+    LipilaClient lipila,
     ILogger<PaymentStatusJob> logger)
 {
-    // PaymentSettlementGrain calls this on every reminder tick. It finds old-enough
-    // pending payments and settles each one. The next tick is the retry.
     public async Task CheckPendingPaymentsAsync()
     {
         // skip payments created in the last 30 seconds, Lipila may still be processing them
@@ -28,10 +23,13 @@ public class PaymentStatusJob(
             .Select(p => p.Id)
             .ToListAsync();
 
-        logger.LogInformation("Found {Count} pending payments to check", pendingIds.Count);
+        logger.LogInformation(
+            "[Settlement] Run started: {Count} pending payments to check", pendingIds.Count);
 
         foreach (var id in pendingIds)
             await SettleAsync(id);
+
+        logger.LogInformation("[Settlement] Run finished");
     }
 
     private async Task SettleAsync(Guid id)
@@ -40,64 +38,39 @@ public class PaymentStatusJob(
         if (payment is null || payment.Status != PaymentStatus.Pending)
             return;
         if (payment.CreatedAt < DateTimeOffset.UtcNow.AddHours(-24))
-            logger.LogError("Payment {PaymentId} has been Pending for more than 24 hours", payment.Id);
+            logger.LogError(
+                "[{Type}] Payment {PaymentId} has been Pending for more than 24 hours",
+                payment.Type, payment.Id);
+
         using var scope = logger.BeginScope(new Dictionary<string, object> { ["PaymentId"] = payment.Id });
 
-        var apiKey = config["Lipila:ApiKey"]
-                     ?? throw new InvalidOperationException("Lipila:ApiKey is not set");
+        // 1. ask Lipila what happened
+        var result = await lipila.CheckStatusAsync(payment, CancellationToken.None);
 
-        var path = payment.Type == PaymentType.Collection
-            ? lipila.Value.CollectionStatusPath
-            : lipila.Value.DisbursementStatusPath;
-
-        LipilaPaymentResponse result;
-        try
-        {
-            result = await $"{lipila.Value.BaseUrl}{path}"
-                .SetQueryParam("referenceId", payment.Id.ToString())
-                .WithHeader("x-api-key", apiKey)
-                .GetJsonAsync<LipilaPaymentResponse>();
-        }
-        catch (FlurlHttpException ex) when (ex.StatusCode == 404)
-        {
-            logger.LogInformation(
-                "Lipila has no record of payment {PaymentId} yet (404), leaving Pending",
-                payment.Id);
-            return;
-        }
-        catch (FlurlHttpException ex)
-        {
-            // one bad payment must not stop the others; it stays Pending for the next run
-            logger.LogWarning(ex, "Status check failed for payment {PaymentId}", payment.Id);
-            return;
-        }
-
-        var newStatus = result.Status switch
-        {
-            "Successful" => PaymentStatus.Successful,
-            "Failed" => PaymentStatus.Failed,
-            _ => PaymentStatus.Pending
-        };
-
-        if (newStatus == PaymentStatus.Pending)
+        // 2. no decision yet: leave it Pending, the next tick asks again
+        if (result.Outcome != LipilaCallOutcome.Ok || result.Status == PaymentStatus.Pending)
             return;
 
+        var newStatus = result.Status;
+
+        // 3. settle: only one caller can move the payment away from Pending
         await using var tx = await db.Database.BeginTransactionAsync();
 
-        // only one caller can move it away from Pending (same guard as your endpoints)
+        // collection succeeded -> credit; disbursement failed -> refund
+        var moveMoney =
+            (payment.Type == PaymentType.Collection && newStatus == PaymentStatus.Successful) ||
+            (payment.Type == PaymentType.Disbursement && newStatus == PaymentStatus.Failed);
+
         var changed = await db.Payments
             .Where(p => p.Id == payment.Id && p.Status == PaymentStatus.Pending)
             .ExecuteUpdateAsync(s => s
                 .SetProperty(p => p.Status, newStatus)
+                .SetProperty(p => p.TransitionNote,
+                    $"settle:{newStatus} (Lipila said: {result.RawStatus}), wallet moved: {moveMoney}")
                 .SetProperty(p => p.UpdatedAt, DateTimeOffset.UtcNow));
 
         if (changed == 1)
         {
-            // collection succeeded -> credit; disbursement failed -> refund
-            var moveMoney =
-                (payment.Type == PaymentType.Collection && newStatus == PaymentStatus.Successful) ||
-                (payment.Type == PaymentType.Disbursement && newStatus == PaymentStatus.Failed);
-
             if (moveMoney)
             {
                 await db.Wallets
@@ -106,7 +79,9 @@ public class PaymentStatusJob(
                         .SetProperty(w => w.Balance, w => w.Balance + payment.Amount));
             }
 
-            logger.LogInformation("Payment {PaymentId} settled as {Status}", payment.Id, newStatus);
+            logger.LogInformation(
+                "[{Type}] Payment {PaymentId} settled as {Status} (Lipila said: {LipilaStatus}), wallet moved={WalletMoved}",
+                payment.Type, payment.Id, newStatus, result.RawStatus, moveMoney);
         }
 
         await tx.CommitAsync();

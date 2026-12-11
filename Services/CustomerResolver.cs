@@ -7,7 +7,7 @@ namespace MiniLipila.Services;
 
 public sealed record ResolveResult(Customer? Customer, KycStatus Status);
 
-public class CustomerResolver(AppDbContext db, LipilaKycService kyc)
+public class CustomerResolver(AppDbContext db, LipilaClient lipila)
 {
     public async Task<ResolveResult> ResolveAsync(Guid merchantId, string phone, CancellationToken ct)
     {
@@ -18,7 +18,7 @@ public class CustomerResolver(AppDbContext db, LipilaKycService kyc)
         // 2. no: ask Lipila who owns the number, then prepare a new customer
         if (customer is null)
         {
-            var lookup = await kyc.LookupAsync(phone, ct);
+            var lookup = await lipila.LookupCustomerAsync(phone, ct);
             if (lookup.Status != KycStatus.Found)
                 return new ResolveResult(null, lookup.Status);
 
@@ -55,7 +55,7 @@ public class CustomerResolver(AppDbContext db, LipilaKycService kyc)
                                                { SqlState: PostgresErrorCodes.UniqueViolation })
             {
                 // another request saved the same person or link at the same moment.
-                // Forget our attempt and start again: this time we will find theirs.
+                // Forget our attempt and start again:
                 db.ChangeTracker.Clear();
                 return await ResolveAsync(merchantId, phone, ct);
             }

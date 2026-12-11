@@ -13,6 +13,10 @@ public class Merchant : BaseEntity
     public List<Customer> Customers { get; set; } = new();
 
     public MerchantType Type { get; set; }
+
+    // Hybrid onboarding: admin-created merchants are Active at once,
+    // self-applied ones wait for admin approval before money can move.
+    public MerchantStatus Status { get; set; }
 }
 
 [PostgresEnum]
@@ -21,4 +25,14 @@ public enum MerchantType
 {
     SoleProprietor,
     Partnership
+}
+
+[PostgresEnum]
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum MerchantStatus
+{
+    PendingApproval,
+    Active,
+    Suspended,
+    Rejected
 }

@@ -31,6 +31,9 @@ builder.Services
                 Scheme = JwtBearerDefaults.AuthenticationScheme,
                 BearerFormat = "JWT"
             });
+
+            // group the endpoints by what they do, not by first route segment
+            settings.OperationProcessors.Add(new SwaggerTagProcessor());
         };
     });
 
@@ -54,7 +57,7 @@ builder.Services.AddAppIdentity();                              // users, passwo
 builder.Services.AddJwtAuth(builder.Configuration);             // must come AFTER AddAppIdentity
 
 // Our own services
-builder.Services.AddScoped<LipilaKycService>();
+builder.Services.AddScoped<LipilaClient>();
 builder.Services.AddScoped<CustomerResolver>();
 builder.Services.AddScoped<JwtTokenService>();
 builder.Services.AddScoped<PaymentStatusJob>();
